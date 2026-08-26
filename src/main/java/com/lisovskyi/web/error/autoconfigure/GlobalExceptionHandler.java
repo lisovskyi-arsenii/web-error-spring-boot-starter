@@ -2,6 +2,8 @@ package com.lisovskyi.web.error.autoconfigure;
 
 import com.lisovskyi.web.error.autoconfigure.base.AppException;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolationException;
+import jakarta.validation.Path;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.Ordered;
@@ -53,6 +55,28 @@ public class GlobalExceptionHandler {
                             // sensitive data (passwords, tokens, card numbers, etc.)
                             .rejectedValue(properties.isIncludeRejectedValues() ? error.getRejectedValue() : null)
                             .message(error.getDefaultMessage())
+                            .build())
+                    .toList();
+        }
+
+        return buildResponse(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "Validation failed for one or more fields", request, fieldErrors, ex);
+    }
+
+    // MethodArgumentNotValidException covers @Valid @RequestBody/@ModelAttribute. Bean Validation
+    // constraints placed directly on a bare @RequestParam/@PathVariable method parameter take a
+    // different path instead: they're only enforced when the controller carries @Validated, and
+    // a violation there throws this exception, not MethodArgumentNotValidException.
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<ErrorResponse> handleConstraintViolation(ConstraintViolationException ex, HttpServletRequest request) {
+        log.warn("Validation failed for request path: {}", request.getRequestURI());
+
+        List<FieldErrorDto> fieldErrors = null;
+        if (properties.isIncludeFieldErrors()) {
+            fieldErrors = ex.getConstraintViolations().stream()
+                    .map(violation -> FieldErrorDto.builder()
+                            .field(lastPathNode(violation.getPropertyPath()))
+                            .rejectedValue(properties.isIncludeRejectedValues() ? violation.getInvalidValue() : null)
+                            .message(violation.getMessage())
                             .build())
                     .toList();
         }
@@ -117,5 +141,16 @@ public class GlobalExceptionHandler {
                 .build();
 
         return ResponseEntity.status(status).body(errorResponse);
+    }
+
+    // ConstraintViolation#getPropertyPath() for a method parameter is a dotted path like
+    // "searchClient.query" (method name + param name) - trim to the last node so the reported
+    // field name reads the same as MethodArgumentNotValidException's plain field name.
+    private static String lastPathNode(Path path) {
+        String last = null;
+        for (Path.Node node : path) {
+            last = node.getName();
+        }
+        return last;
     }
 }
