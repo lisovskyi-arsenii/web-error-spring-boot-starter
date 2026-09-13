@@ -1,11 +1,7 @@
 package com.lisovskyi.web.error.autoconfigure;
 
-import lombok.Getter;
-import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
-@Getter
-@Setter
 @ConfigurationProperties(prefix = "app.web.error")
 public class ErrorProperties {
     /**
@@ -30,4 +26,37 @@ public class ErrorProperties {
      * Disable this if any validated fields may carry sensitive data (passwords, tokens, etc.).
      */
     private boolean includeRejectedValues = false;
+
+
+    public boolean isEnabled() {
+        return enabled;
+    }
+
+    public void setEnabled(boolean enabled) {
+        this.enabled = enabled;
+    }
+
+    public boolean isIncludeStackTrace() {
+        return includeStackTrace;
+    }
+
+    public void setIncludeStackTrace(boolean includeStackTrace) {
+        this.includeStackTrace = includeStackTrace;
+    }
+
+    public boolean isIncludeFieldErrors() {
+        return includeFieldErrors;
+    }
+
+    public void setIncludeFieldErrors(boolean includeFieldErrors) {
+        this.includeFieldErrors = includeFieldErrors;
+    }
+
+    public boolean isIncludeRejectedValues() {
+        return includeRejectedValues;
+    }
+
+    public void setIncludeRejectedValues(boolean includeRejectedValues) {
+        this.includeRejectedValues = includeRejectedValues;
+    }
 }
