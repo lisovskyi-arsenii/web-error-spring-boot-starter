@@ -31,10 +31,10 @@ import java.lang.annotation.Target;
 public @interface PasswordsMatch {
 
     /** Name of the getter / accessor that returns the original password. */
-    String originalPassword() default "";
+    String originalPassword() default "password";
 
     /** Name of the getter / accessor that returns the confirmation password. */
-    String confirmPassword() default "";
+    String confirmPassword() default "confirmPassword";
 
     String message() default "Passwords do not match";
 

@@ -5,6 +5,14 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import org.junit.jupiter.api.Test;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.ErrorResponseException;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.http.HttpStatus;
+import com.lisovskyi.web.error.autoconfigure.validation.PasswordsMatch;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -29,7 +37,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -105,6 +115,110 @@ class ErrorHandlingIntegrationTest {
                 .andExpect(jsonPath("$.detail").value("An unexpected internal server error occurred"));
     }
 
+    @Test
+    void responseStatusExceptionKeepsItsStatus() throws Exception {
+        mockMvc.perform(get("/status"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
+    }
+
+    @Test
+    void errorResponseExceptionKeepsItsHeadersAndBody() throws Exception {
+        mockMvc.perform(get("/busy"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Retry-After", "30"))
+                .andExpect(jsonPath("$.title").value("Busy"))
+                .andExpect(jsonPath("$.queue").value("imports"))
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
+    }
+
+    @Test
+    void passwordsMatchReadsJavaBeanGetters() throws Exception {
+        mockMvc.perform(post("/password-bean").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"a\",\"confirmPassword\":\"a\"}"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void responseStatusAnnotationIsHonoured() throws Exception {
+        mockMvc.perform(get("/gone"))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("GONE"));
+    }
+
+    @Test
+    void missingMultipartPartIs400() throws Exception {
+        mockMvc.perform(multipart("/upload"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"));
+    }
+
+    @Test
+    void unacceptableMediaTypeIs406() throws Exception {
+        mockMvc.perform(get("/json-only").accept(MediaType.APPLICATION_XML))
+                .andExpect(status().isNotAcceptable());
+    }
+
+    @Test
+    void tooLargeUploadIs413() throws Exception {
+        mockMvc.perform(get("/too-large"))
+                .andExpect(status().is(413));
+    }
+
+    @Test
+    void illegalArgumentDoesNotLeakItsMessage() throws Exception {
+        mockMvc.perform(get("/illegal"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("BAD_REQUEST"))
+                .andExpect(jsonPath("$.detail").value("Invalid request"));
+    }
+
+    @Test
+    void fieldErrorsCarryTheConstraintCode() throws Exception {
+        mockMvc.perform(post("/register").contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"\"}"))
+                .andExpect(jsonPath("$.fieldErrors[0].code").value("NotBlank"));
+        mockMvc.perform(get("/search").param("page", "0"))
+                .andExpect(jsonPath("$.fieldErrors[0].code").value("Min"));
+        mockMvc.perform(get("/notify").param("recipient", ""))
+                .andExpect(jsonPath("$.fieldErrors[0].code").value("NotBlank"));
+    }
+
+    @Test
+    void bodyErrorsSurviveWhenTheMethodAlsoHasAParameterConstraint() throws Exception {
+        mockMvc.perform(post("/mixed").param("page", "1")
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"email\":\"\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("email"));
+    }
+
+    @Test
+    void classLevelViolationIsReported() throws Exception {
+        mockMvc.perform(post("/misconfigured").contentType(MediaType.APPLICATION_JSON).content("{\"password\":\"a\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].code").value("PasswordsMatch"));
+    }
+
+    @Test
+    void passwordsMatchWorksOnANonPublicRecord() throws Exception {
+        mockMvc.perform(post("/password").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"a\",\"confirmPassword\":\"a\"}"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void passwordsMatchHasUsableDefaultFieldNames() throws Exception {
+        mockMvc.perform(post("/password-defaults").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"password\":\"a\",\"confirmPassword\":\"a\"}"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void missingConfirmationIsReportedOnTheConfirmationField() throws Exception {
+        mockMvc.perform(post("/password").contentType(MediaType.APPLICATION_JSON).content("{\"password\":\"a\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fieldErrors[0].field").value("confirmPassword"));
+    }
+
     @Configuration
     @EnableAutoConfiguration
     @ComponentScan
@@ -159,13 +273,109 @@ class ErrorHandlingIntegrationTest {
             notificationService.notify(recipient);
         }
 
+        @GetMapping("/status")
+        void status() {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
+
+        @GetMapping("/busy")
+        void busy() {
+            ErrorResponseException busy = new ErrorResponseException(HttpStatus.SERVICE_UNAVAILABLE);
+            busy.getHeaders().add("Retry-After", "30");
+            busy.setTitle("Busy");
+            busy.getBody().setProperty("queue", "imports");
+            throw busy;
+        }
+
+        @PostMapping("/password-bean")
+        void passwordBean(@RequestBody @Valid BeanPasswordRequest request) {
+        }
+
+        @GetMapping("/gone")
+        void gone() {
+            throw new GoneException();
+        }
+
+        @PostMapping("/upload")
+        void upload(@RequestPart("photo") MultipartFile photo) {
+        }
+
+        @GetMapping(value = "/json-only", produces = MediaType.APPLICATION_JSON_VALUE)
+        String jsonOnly() {
+            return "{}";
+        }
+
+        @GetMapping("/too-large")
+        void tooLarge() {
+            throw new MaxUploadSizeExceededException(1);
+        }
+
+        @GetMapping("/illegal")
+        void illegal() {
+            throw new IllegalArgumentException("sensitive internal detail");
+        }
+
+        @PostMapping("/mixed")
+        void mixed(@RequestBody @Valid RegisterRequest request, @RequestParam("page") @Min(1) int page) {
+        }
+
+        @PostMapping("/misconfigured")
+        void misconfigured(@RequestBody @Valid Misconfigured request) {
+        }
+
+        @PostMapping("/password")
+        void password(@RequestBody @Valid PasswordRequest request) {
+        }
+
+        @PostMapping("/password-defaults")
+        void passwordDefaults(@RequestBody @Valid DefaultPasswordRequest request) {
+        }
+
         @GetMapping("/boom")
         void boom() {
             throw new RuntimeException("sensitive internal detail");
         }
     }
 
+    @ResponseStatus(HttpStatus.GONE)
+    static class GoneException extends RuntimeException {
+    }
+
+    @PasswordsMatch
+    static class BeanPasswordRequest {
+        private String password;
+        private String confirmPassword;
+
+        public String getPassword() {
+            return password;
+        }
+
+        public void setPassword(String password) {
+            this.password = password;
+        }
+
+        public String getConfirmPassword() {
+            return confirmPassword;
+        }
+
+        public void setConfirmPassword(String confirmPassword) {
+            this.confirmPassword = confirmPassword;
+        }
+    }
+
     record RegisterRequest(@NotBlank String email) {
+    }
+
+    @PasswordsMatch(originalPassword = "password", confirmPassword = "confirmPassword")
+    record PasswordRequest(String password, String confirmPassword) {
+    }
+
+    @PasswordsMatch
+    record DefaultPasswordRequest(String password, String confirmPassword) {
+    }
+
+    @PasswordsMatch(originalPassword = "nope", confirmPassword = "nope")
+    record Misconfigured(String password) {
     }
 
     @Validated

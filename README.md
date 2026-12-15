@@ -2,7 +2,7 @@
 
 ![Java](https://img.shields.io/badge/Java-25-orange?logo=openjdk)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.1-brightgreen?logo=springboot)
-![Version](https://img.shields.io/badge/version-1.0.0-blue)
+![Version](https://img.shields.io/badge/version-1.1.0-blue)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
 
 A Spring Boot auto-configuration library that provides a consistent, [RFC 7807](https://www.rfc-editor.org/rfc/rfc7807) `ProblemDetail`-based error response format for REST APIs. It handles all common exception types — application-level, Bean Validation, Spring Security, and unhandled — and maps them to a uniform JSON body without any configuration required in the consumer service.
@@ -117,7 +117,7 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.lisovskyi-arsenii:lisovskyi-web-error-starter:1.0.0")
+    implementation("io.github.lisovskyi-arsenii:lisovskyi-web-error-starter:1.1.0")
 }
 ```
 
@@ -129,7 +129,7 @@ dependencies {
   <dependency>
     <groupId>io.github.lisovskyi-arsenii</groupId>
     <artifactId>lisovskyi-web-error-starter</artifactId>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
   </dependency>
 </dependencies>
 ```
@@ -205,7 +205,8 @@ There is no REST API exposed by this starter itself. It intercepts exceptions th
     {
       "field": "email",
       "rejectedValue": null,
-      "message": "must be a valid email address"
+      "message": "must be a valid email address",
+      "code": "Email"
     }
   ]
 }
@@ -216,6 +217,8 @@ There is no REST API exposed by this starter itself. It intercepts exceptions th
 - `fieldErrors` is present **only** when there are field-level violations to report (and only when `include-field-errors` is enabled).
 - `stackTrace` is present **only** when `include-stack-trace: true` — omitted otherwise.
 - `rejectedValue` inside each field error is `null` unless `include-rejected-values: true`.
+- `code` inside each field error is the constraint name (`NotBlank`, `Min`, `PasswordsMatch`), so a client can translate it.
+- Class-level constraints are listed too; when they name no property, `field` is the object name.
 
 ### Error codes by exception type
 
@@ -238,10 +241,20 @@ There is no REST API exposed by this starter itself. It intercepts exceptions th
 | `HttpMediaTypeNotSupportedException` | 415 | `UNSUPPORTED_MEDIA_TYPE` |
 | `MissingRequestHeaderException` | 400 | `MISSING_REQUEST_HEADER` |
 | `NoResourceFoundException` | 404 | `NOT_FOUND` |
-| `IllegalArgumentException` | 400 | `BAD_REQUEST` |
+| `IllegalArgumentException` | 400 | `BAD_REQUEST` (the exception message is logged, not returned) |
 | `AccessDeniedException` / `AuthorizationDeniedException` | 403 | `FORBIDDEN` |
 | `AuthenticationException` | 401 | `UNAUTHORIZED` |
+| Spring `ErrorResponse` exceptions, including `ResponseStatusException` | *(their own)* | status name, e.g. `NOT_FOUND` |
+| Exceptions annotated with `@ResponseStatus` | *(from the annotation)* | status name |
 | Any other `Exception` | 500 | `INTERNAL_SERVER_ERROR` |
+
+### Changes in 1.1.0
+
+- Spring's own web exceptions, `ResponseStatusException` and `@ResponseStatus` keep their status instead of becoming `500`.
+- `IllegalArgumentException` no longer returns its message to the client.
+- Field errors gained `code`; class-level errors and `@Valid` body errors are no longer dropped.
+- `@PasswordsMatch` works on non-public types and JavaBean getters, defaults to `password` / `confirmPassword`, and reports a missing value on the confirmation field.
+- `ResponseStatusException` and `ErrorResponseException` keep their headers, title and properties.
 
 ---
 
@@ -368,8 +381,8 @@ A password that fails several rules at once yields one field error per unmet rul
 
 ## Known Limitations
 
-- **`GlobalExceptionHandler` vs Spring's `DefaultHandlerExceptionResolver`** — Spring MVC has its own built-in handler for some exceptions. The starter's `@RestControllerAdvice` takes precedence for all the exceptions listed in the error code table above, but any exception not listed there will still fall through to the catch-all `Exception` handler and return a 500.
-- **`@PasswordsMatch` uses reflection** — the validator resolves field values via `getClass().getMethod(fieldName)`. If the annotated type does not expose a no-arg getter (or record accessor) for the specified field names, the constraint silently fails validation at validation time — not at startup. Verify field names match accessor names.
+- **`GlobalExceptionHandler` vs Spring's `DefaultHandlerExceptionResolver`** — Spring MVC has its own built-in handler for some exceptions. The starter's `@RestControllerAdvice` takes precedence for all the exceptions listed in the error code table above, but any other exception goes to the catch-all `Exception` handler: Spring `ErrorResponse` exceptions and `@ResponseStatus` keep their status, everything else returns a 500.
+- **`@PasswordsMatch` uses reflection** — the validator resolves field values via `getClass().getMethod(fieldName)`. If the annotated type does not expose a no-arg getter (or record accessor) for the specified field names, the constraint fails validation and logs an error — at validation time, not at startup. Verify field names match accessor names.
 - **`SecurityExceptionHandler` requires Spring Security on the classpath** — it is registered via `@ConditionalOnClass(AccessDeniedException.class)`. If you add `spring-boot-starter-security` later and the handler does not appear, ensure `WebErrorAutoConfiguration` is not excluded via `spring.autoconfigure.exclude`.
 - **`spring-boot-autoconfigure` is a `compileOnly` dependency** — this starter relies on the consumer application already bringing `spring-boot-autoconfigure` transitively (true for any normal Spring Boot application via `spring-boot-starter`). A non-Spring-Boot consumer would need to add it explicitly.
 - **Stack traces in responses** — `include-stack-trace=true` is safe in development but must never be enabled in production. Stack traces expose internal package structure, dependency versions, and logic paths that attackers can use for reconnaissance.
@@ -399,7 +412,7 @@ Neither the published artifact version nor its Maven `groupId` are set in `build
 
 ```properties
 group=io.github.lisovskyi-arsenii
-version=1.0.0
+version=1.1.0
 ```
 
 Gradle reads `group`/`version` automatically as the project coordinates, and `build.gradle.kts` just forwards them (`project.group`, `project.version`) into the `mavenPublishing { coordinates(...) }` block read by the `com.vanniktech.maven.publish` plugin — so they end up on the built JAR, the generated POM, and the Maven Central release without any extra wiring in the build script. To release a new version, bump the `version` line here.

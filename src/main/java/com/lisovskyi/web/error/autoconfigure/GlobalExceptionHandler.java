@@ -25,6 +25,16 @@ import org.springframework.web.method.annotation.HandlerMethodValidationExceptio
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import org.springframework.context.MessageSourceResolvable;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.validation.FieldError;
+import org.springframework.validation.ObjectError;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.ErrorResponse;
+import org.springframework.web.ErrorResponseException;
+import org.springframework.web.bind.annotation.ResponseStatus;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -61,12 +71,9 @@ public class GlobalExceptionHandler {
 
         List<FieldErrorDto> fieldErrors = null;
         if (properties.isIncludeFieldErrors()) {
-            fieldErrors = ex.getBindingResult().getFieldErrors().stream()
-                    .map(error -> FieldErrorDto.builder()
-                            .field(error.getField())
-                            .rejectedValue(properties.isIncludeRejectedValues() ? error.getRejectedValue() : null)
-                            .message(error.getDefaultMessage())
-                            .build())
+            // All errors, not just field errors: class-level constraints are global errors.
+            fieldErrors = ex.getBindingResult().getAllErrors().stream()
+                    .map(this::toFieldError)
                     .toList();
         }
 
@@ -89,7 +96,14 @@ public class GlobalExceptionHandler {
                             .field(paramName)
                             .rejectedValue(rejectedValue)
                             .message(resolvableError.getDefaultMessage())
+                            .code(constraintCode(resolvableError))
                             .build());
+                }
+            }
+            // @Valid arguments are reported separately from constraints on plain parameters.
+            for (var beanResult : ex.getBeanResults()) {
+                for (var error : beanResult.getAllErrors()) {
+                    fieldErrors.add(toFieldError(error));
                 }
             }
         }
@@ -108,6 +122,9 @@ public class GlobalExceptionHandler {
                             .field(violation.getPropertyPath().toString())
                             .rejectedValue(properties.isIncludeRejectedValues() ? violation.getInvalidValue() : null)
                             .message(violation.getMessage())
+                            .code(violation.getConstraintDescriptor() != null
+                                    ? violation.getConstraintDescriptor().getAnnotation().annotationType().getSimpleName()
+                                    : null)
                             .build())
                     .toList();
         }
@@ -162,15 +179,73 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(IllegalArgumentException.class)
     public ProblemDetail handleIllegalArgument(IllegalArgumentException ex, HttpServletRequest request) {
         log.warn("Illegal argument on path [{}]: {}", request.getRequestURI(), ex.getMessage());
-        return problemDetailFactory.create(HttpStatus.BAD_REQUEST, "BAD_REQUEST", ex.getMessage(), request, null, ex);
+        // The message is for the log only: it may describe internals. Use BadRequestException to tell the client why.
+        return problemDetailFactory.create(HttpStatus.BAD_REQUEST, "BAD_REQUEST", "Invalid request", request, null, ex);
+    }
+
+    /** Covers {@code ResponseStatusException}: its headers, title, type and properties are part of the answer. */
+    @ExceptionHandler(ErrorResponseException.class)
+    public ResponseEntity<ProblemDetail> handleErrorResponseException(ErrorResponseException ex, HttpServletRequest request) {
+        ProblemDetail source = ex.getBody();
+        ProblemDetail body = withStatus(ex.getStatusCode(), source.getDetail(), ex, request);
+        if (source.getTitle() != null) {
+            body.setTitle(source.getTitle());
+        }
+        if (source.getType() != null) {
+            body.setType(source.getType());
+        }
+        if (source.getProperties() != null) {
+            source.getProperties().forEach(body::setProperty);
+        }
+        return ResponseEntity.status(ex.getStatusCode()).headers(ex.getHeaders()).body(body);
     }
 
     @ExceptionHandler(Exception.class)
     public ProblemDetail handleUnhandledException(Exception ex, HttpServletRequest request) {
+        // Spring's own web exceptions and ResponseStatusException already carry their status.
+        if (ex instanceof ErrorResponse errorResponse) {
+            return withStatus(errorResponse.getStatusCode(), errorResponse.getBody().getDetail(), ex, request);
+        }
+        ResponseStatus annotated = AnnotatedElementUtils.findMergedAnnotation(ex.getClass(), ResponseStatus.class);
+        if (annotated != null) {
+            return withStatus(annotated.code(), annotated.reason(), ex, request);
+        }
         log.error("Unhandled exception on path [{}]: ", request.getRequestURI(), ex);
         return problemDetailFactory.create(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR", "An unexpected internal server error occurred", request, null, ex);
     }
 
+
+    private ProblemDetail withStatus(HttpStatusCode status, String detail, Exception ex, HttpServletRequest request) {
+        if (status.is5xxServerError()) {
+            log.error("Request failed on path [{}] with status {}: ", request.getRequestURI(), status.value(), ex);
+        } else {
+            log.warn("Request failed on path [{}] with status {}: {}", request.getRequestURI(), status.value(), ex.getMessage());
+        }
+        HttpStatus known = HttpStatus.resolve(status.value());
+        String code = known != null ? known.name() : "HTTP_" + status.value();
+        return problemDetailFactory.create(status, code, detail, request, null, ex);
+    }
+
+    private FieldErrorDto toFieldError(ObjectError error) {
+        FieldError fieldError = error instanceof FieldError found ? found : null;
+        return FieldErrorDto.builder()
+                .field(fieldError != null ? fieldError.getField() : error.getObjectName())
+                .rejectedValue(fieldError != null && properties.isIncludeRejectedValues() ? fieldError.getRejectedValue() : null)
+                .message(error.getDefaultMessage())
+                .code(error.getCode())
+                .build();
+    }
+
+    /** Spring's message codes look like {@code Min.object.field}; the part before the first dot is the constraint. */
+    private static String constraintCode(MessageSourceResolvable error) {
+        String[] codes = error.getCodes();
+        if (codes == null || codes.length == 0) {
+            return null;
+        }
+        String code = codes[codes.length - 1];
+        int dot = code.indexOf('.');
+        return dot < 0 ? code : code.substring(0, dot);
+    }
 
     private static String resolveParameterName(MethodParameter parameter) {
         RequestParam requestParam = parameter.getParameterAnnotation(RequestParam.class);
