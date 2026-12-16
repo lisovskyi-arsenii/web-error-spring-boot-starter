@@ -1,11 +1,15 @@
 package com.lisovskyi.web.error.autoconfigure;
 
+import com.lisovskyi.web.error.autoconfigure.standard.InternalServerErrorException;
 import com.lisovskyi.web.error.autoconfigure.standard.ResourceNotFoundException;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import jakarta.validation.Path;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -28,6 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+@ExtendWith(OutputCaptureExtension.class)
 class GlobalExceptionHandlerTest {
 
     private ErrorProperties properties;
@@ -119,7 +124,7 @@ class GlobalExceptionHandlerTest {
     @Test
     void mapsMethodNotSupported() {
         ProblemDetail result = handler.handleMethodNotSupported(
-                new HttpRequestMethodNotSupportedException("DELETE"), request);
+                new HttpRequestMethodNotSupportedException("DELETE"), request).getBody();
 
         assertThat(result.getStatus()).isEqualTo(405);
         assertThat(result.getProperties()).containsEntry("code", "METHOD_NOT_ALLOWED");
@@ -152,7 +157,7 @@ class GlobalExceptionHandlerTest {
     @Test
     void mapsUnsupportedMediaType() {
         ProblemDetail result = handler.handleHttpMediaTypeNotSupportedException(
-                new HttpMediaTypeNotSupportedException("text/plain"), request);
+                new HttpMediaTypeNotSupportedException("text/plain"), request).getBody();
 
         assertThat(result.getStatus()).isEqualTo(415);
         assertThat(result.getProperties()).containsEntry("code", "UNSUPPORTED_MEDIA_TYPE");
@@ -222,5 +227,20 @@ class GlobalExceptionHandlerTest {
     static class DummyController {
         void byId(Integer id) {
         }
+    }
+
+    @Test
+    void aServerFailureDeclaredByTheApplicationIsLoggedWithItsCause(CapturedOutput output) {
+        handler.handleAppException(
+                new InternalServerErrorException("Export failed", new IllegalStateException("disk is full")), request);
+
+        assertThat(output).contains("ERROR").contains("disk is full");
+    }
+
+    @Test
+    void aClientMistakeIsNotLoggedAsAnError(CapturedOutput output) {
+        handler.handleAppException(new ResourceNotFoundException("User", "id", "42"), request);
+
+        assertThat(output).contains("WARN").doesNotContain("ERROR");
     }
 }

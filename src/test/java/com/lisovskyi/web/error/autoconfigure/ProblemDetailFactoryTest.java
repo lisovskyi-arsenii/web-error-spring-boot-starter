@@ -91,4 +91,15 @@ class ProblemDetailFactoryTest {
         ProblemDetail result = factory.create(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR", "boom", request, null);
         assertThat(result.getProperties()).doesNotContainKey("stackTrace");
     }
+
+    @Test
+    void anAddressThatIsNotAValidUriDoesNotBreakTheAnswer() {
+        ProblemDetailFactory factory = new ProblemDetailFactory(new ErrorProperties());
+
+        ProblemDetail result = factory.create(HttpStatus.NOT_FOUND, "NOT_FOUND", "nope",
+                new MockHttpServletRequest("GET", "/a|b c"), null);
+
+        assertThat(result.getStatus()).isEqualTo(404);
+        assertThat(result.getInstance()).isEqualTo(java.net.URI.create("/a%7Cb%20c"));
+    }
 }

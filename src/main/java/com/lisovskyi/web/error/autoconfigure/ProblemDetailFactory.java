@@ -3,10 +3,12 @@ package com.lisovskyi.web.error.autoconfigure;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
+import org.springframework.web.util.UriUtils;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 
@@ -39,7 +41,7 @@ public class ProblemDetailFactory {
         String safeDetail = (detail != null && !detail.isBlank()) ? detail : status.toString();
 
         ProblemDetail problemDetail = ProblemDetail.forStatusAndDetail(status, safeDetail);
-        problemDetail.setInstance(URI.create(request.getRequestURI()));
+        problemDetail.setInstance(instanceOf(request));
 
         problemDetail.setProperty("code", code);
         problemDetail.setProperty("timestamp", Instant.now());
@@ -55,5 +57,15 @@ public class ProblemDetailFactory {
         }
 
         return problemDetail;
+    }
+
+    /** Some containers accept characters that are not allowed in a URI; the answer matters more. */
+    private static URI instanceOf(HttpServletRequest request) {
+        try {
+            return URI.create(request.getRequestURI());
+        } catch (IllegalArgumentException notAUri) {
+            // Not null: Spring would fill it with URI.create(path) and fail the whole response.
+            return URI.create(UriUtils.encodePath(request.getRequestURI(), StandardCharsets.UTF_8));
+        }
     }
 }

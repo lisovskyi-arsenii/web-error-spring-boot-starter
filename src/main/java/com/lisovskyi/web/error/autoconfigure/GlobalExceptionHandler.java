@@ -36,7 +36,9 @@ import org.springframework.web.ErrorResponseException;
 import org.springframework.web.bind.annotation.ResponseStatus;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Holds the catch-all {@code @ExceptionHandler(Exception.class)} fallback, so
@@ -61,7 +63,11 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(AppException.class)
     public ProblemDetail handleAppException(AppException ex, HttpServletRequest request) {
-        log.warn("Application exception [{}]: {}", ex.getCode(), ex.getMessage());
+        if (ex.getStatus().is5xxServerError()) {
+            log.error("Application exception [{}] on path [{}]: ", ex.getCode(), request.getRequestURI(), ex);
+        } else {
+            log.warn("Application exception [{}]: {}", ex.getCode(), ex.getMessage());
+        }
         return problemDetailFactory.create(ex.getStatus(), ex.getCode(), ex.getMessage(), request, null, ex);
     }
 
@@ -82,6 +88,10 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(HandlerMethodValidationException.class)
     public ProblemDetail handleHandlerMethodValidation(HandlerMethodValidationException ex, HttpServletRequest request) {
+        // What the controller returned is not the client's mistake, and its details are not theirs to see.
+        if (ex.isForReturnValue()) {
+            return internalError(ex, request);
+        }
         log.warn("Method parameter validation failed for request path: {}", request.getRequestURI());
 
         List<FieldErrorDto> fieldErrors = null;
@@ -139,9 +149,11 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
-    public ProblemDetail handleMethodNotSupported(HttpRequestMethodNotSupportedException ex, HttpServletRequest request) {
+    public ResponseEntity<ProblemDetail> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex, HttpServletRequest request) {
         log.warn("HTTP method not supported: {}", ex.getMethod());
-        return problemDetailFactory.create(HttpStatus.METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", String.format("HTTP method '%s' is not supported for this endpoint", ex.getMethod()), request, null, ex);
+        ProblemDetail body = problemDetailFactory.create(HttpStatus.METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", String.format("HTTP method '%s' is not supported for this endpoint", ex.getMethod()), request, null, ex);
+        // The headers carry Allow, which a 405 must have.
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED).headers(ex.getHeaders()).body(body);
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
@@ -158,9 +170,10 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
-    public ProblemDetail handleHttpMediaTypeNotSupportedException(HttpMediaTypeNotSupportedException ex, HttpServletRequest request) {
+    public ResponseEntity<ProblemDetail> handleHttpMediaTypeNotSupportedException(HttpMediaTypeNotSupportedException ex, HttpServletRequest request) {
         log.warn("Unsupported media type: {}", ex.getContentType());
-        return problemDetailFactory.create(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_MEDIA_TYPE", String.format("Unsupported media type '%s'", ex.getContentType()), request, null, ex);
+        ProblemDetail body = problemDetailFactory.create(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_MEDIA_TYPE", String.format("Unsupported media type '%s'", ex.getContentType()), request, null, ex);
+        return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE).headers(ex.getHeaders()).body(body);
     }
 
     @ExceptionHandler(MissingRequestHeaderException.class)
@@ -206,12 +219,28 @@ public class GlobalExceptionHandler {
         if (ex instanceof ErrorResponse errorResponse) {
             return withStatus(errorResponse.getStatusCode(), errorResponse.getBody().getDetail(), ex, request);
         }
-        ResponseStatus annotated = AnnotatedElementUtils.findMergedAnnotation(ex.getClass(), ResponseStatus.class);
+        ResponseStatus annotated = findResponseStatus(ex);
         if (annotated != null) {
             return withStatus(annotated.code(), annotated.reason(), ex, request);
         }
+        return internalError(ex, request);
+    }
+
+    private ProblemDetail internalError(Exception ex, HttpServletRequest request) {
         log.error("Unhandled exception on path [{}]: ", request.getRequestURI(), ex);
         return problemDetailFactory.create(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_SERVER_ERROR", "An unexpected internal server error occurred", request, null, ex);
+    }
+
+    /** Like Spring's own resolver: the exception itself first, then whatever caused it. */
+    private static ResponseStatus findResponseStatus(Throwable ex) {
+        Set<Throwable> seen = new HashSet<>();
+        for (Throwable current = ex; current != null && seen.add(current); current = current.getCause()) {
+            ResponseStatus annotated = AnnotatedElementUtils.findMergedAnnotation(current.getClass(), ResponseStatus.class);
+            if (annotated != null) {
+                return annotated;
+            }
+        }
+        return null;
     }
 
 
