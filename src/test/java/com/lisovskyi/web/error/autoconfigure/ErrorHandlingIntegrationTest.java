@@ -64,6 +64,19 @@ class ErrorHandlingIntegrationTest {
     }
 
     @Test
+    void aPathThatIsNotAValidUriStillGetsTheErrorBody() throws Exception {
+        // Spring fills an empty instance with URI.create(path) itself, so it must never stay empty.
+        mockMvc.perform(get("/things/42").with(request -> {
+                    request.setRequestURI("/things/a|b");
+                    request.setServletPath("/things/42");
+                    return request;
+                }))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"))
+                .andExpect(jsonPath("$.instance").value("/things/a%7Cb"));
+    }
+
+    @Test
     void accessDeniedIsMappedTo403NotTheCatchAll500() throws Exception {
         // Regresses the exact bug the SecurityExceptionHandler/GlobalExceptionHandler @Order
         // javadoc warns about: without the correct ordering this comes back as a 500.
@@ -144,6 +157,37 @@ class ErrorHandlingIntegrationTest {
         mockMvc.perform(get("/gone"))
                 .andExpect(status().isGone())
                 .andExpect(jsonPath("$.code").value("GONE"));
+    }
+
+    @Test
+    void responseStatusAnnotationOfTheCauseIsHonoured() throws Exception {
+        mockMvc.perform(get("/wrapped-gone"))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.code").value("GONE"));
+    }
+
+    @Test
+    void methodNotAllowedTellsWhichMethodsAre() throws Exception {
+        mockMvc.perform(post("/search"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(header().string("Allow", "GET"))
+                .andExpect(jsonPath("$.code").value("METHOD_NOT_ALLOWED"));
+    }
+
+    @Test
+    void unsupportedMediaTypeTellsWhichTypesAre() throws Exception {
+        mockMvc.perform(post("/register").contentType(MediaType.TEXT_PLAIN).content("x"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(header().exists("Accept"))
+                .andExpect(jsonPath("$.code").value("UNSUPPORTED_MEDIA_TYPE"));
+    }
+
+    @Test
+    void invalidReturnValueIsTheServersFault() throws Exception {
+        mockMvc.perform(get("/invalid-result"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.code").value("INTERNAL_SERVER_ERROR"))
+                .andExpect(jsonPath("$.fieldErrors").doesNotExist());
     }
 
     @Test
@@ -294,6 +338,17 @@ class ErrorHandlingIntegrationTest {
         @GetMapping("/gone")
         void gone() {
             throw new GoneException();
+        }
+
+        @GetMapping("/wrapped-gone")
+        void wrappedGone() {
+            throw new IllegalStateException(new GoneException());
+        }
+
+        @NotBlank
+        @GetMapping("/invalid-result")
+        String invalidResult() {
+            return "";
         }
 
         @PostMapping("/upload")

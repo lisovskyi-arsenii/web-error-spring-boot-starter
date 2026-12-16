@@ -2,7 +2,7 @@
 
 ![Java](https://img.shields.io/badge/Java-25-orange?logo=openjdk)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.1-brightgreen?logo=springboot)
-![Version](https://img.shields.io/badge/version-1.1.0-blue)
+![Version](https://img.shields.io/badge/version-1.1.1-blue)
 ![License](https://img.shields.io/badge/license-Apache%202.0-green)
 
 A Spring Boot auto-configuration library that provides a consistent, [RFC 7807](https://www.rfc-editor.org/rfc/rfc7807) `ProblemDetail`-based error response format for REST APIs. It handles all common exception types — application-level, Bean Validation, Spring Security, and unhandled — and maps them to a uniform JSON body without any configuration required in the consumer service.
@@ -117,7 +117,7 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.lisovskyi-arsenii:lisovskyi-web-error-starter:1.1.0")
+    implementation("io.github.lisovskyi-arsenii:lisovskyi-web-error-starter:1.1.1")
 }
 ```
 
@@ -129,7 +129,7 @@ dependencies {
   <dependency>
     <groupId>io.github.lisovskyi-arsenii</groupId>
     <artifactId>lisovskyi-web-error-starter</artifactId>
-    <version>1.1.0</version>
+    <version>1.1.1</version>
   </dependency>
 </dependencies>
 ```
@@ -247,6 +247,15 @@ There is no REST API exposed by this starter itself. It intercepts exceptions th
 | Spring `ErrorResponse` exceptions, including `ResponseStatusException` | *(their own)* | status name, e.g. `NOT_FOUND` |
 | Exceptions annotated with `@ResponseStatus` | *(from the annotation)* | status name |
 | Any other `Exception` | 500 | `INTERNAL_SERVER_ERROR` |
+
+### Changes in 1.1.1
+
+- **GraalVM native image:** the starter registers the runtime hints for `fieldErrors` and its validators.
+- `405` and `415` keep their `Allow` and `Accept` headers.
+- An `AppException` with a `5xx` status is logged as an error with its stack trace.
+- `@ResponseStatus` on the cause of an exception is honoured.
+- A controller's invalid return value is `500`, not `400`, and its details are not sent to the client.
+- A request path that is not a valid URI no longer breaks the error response.
 
 ### Changes in 1.1.0
 
@@ -381,7 +390,7 @@ A password that fails several rules at once yields one field error per unmet rul
 
 ## Known Limitations
 
-- **`GlobalExceptionHandler` vs Spring's `DefaultHandlerExceptionResolver`** — Spring MVC has its own built-in handler for some exceptions. The starter's `@RestControllerAdvice` takes precedence for all the exceptions listed in the error code table above, but any other exception goes to the catch-all `Exception` handler: Spring `ErrorResponse` exceptions and `@ResponseStatus` keep their status, everything else returns a 500.
+- **`GlobalExceptionHandler` vs Spring's `DefaultHandlerExceptionResolver`** — Spring MVC has its own built-in handler for some exceptions. The starter's `@RestControllerAdvice` takes precedence for all the exceptions listed in the error code table above, but any other exception goes to the catch-all `Exception` handler: Spring `ErrorResponse` exceptions and `@ResponseStatus` (also on a cause) keep their status, everything else returns a 500.
 - **`@PasswordsMatch` uses reflection** — the validator resolves field values via `getClass().getMethod(fieldName)`. If the annotated type does not expose a no-arg getter (or record accessor) for the specified field names, the constraint fails validation and logs an error — at validation time, not at startup. Verify field names match accessor names.
 - **`SecurityExceptionHandler` requires Spring Security on the classpath** — it is registered via `@ConditionalOnClass(AccessDeniedException.class)`. If you add `spring-boot-starter-security` later and the handler does not appear, ensure `WebErrorAutoConfiguration` is not excluded via `spring.autoconfigure.exclude`.
 - **`spring-boot-autoconfigure` is a `compileOnly` dependency** — this starter relies on the consumer application already bringing `spring-boot-autoconfigure` transitively (true for any normal Spring Boot application via `spring-boot-starter`). A non-Spring-Boot consumer would need to add it explicitly.
@@ -412,7 +421,7 @@ Neither the published artifact version nor its Maven `groupId` are set in `build
 
 ```properties
 group=io.github.lisovskyi-arsenii
-version=1.1.0
+version=1.1.1
 ```
 
 Gradle reads `group`/`version` automatically as the project coordinates, and `build.gradle.kts` just forwards them (`project.group`, `project.version`) into the `mavenPublishing { coordinates(...) }` block read by the `com.vanniktech.maven.publish` plugin — so they end up on the built JAR, the generated POM, and the Maven Central release without any extra wiring in the build script. To release a new version, bump the `version` line here.
